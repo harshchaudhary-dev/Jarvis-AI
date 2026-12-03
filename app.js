@@ -26,11 +26,10 @@ const CONFIG = {
     assistantName: "JARVIS",
     wakeWord: "hey jarvis",
 
-    // Set this to your own backend endpoint.
-    // Never put a private AI API key in frontend JS.
-    aiEndpoint: "/api/chat",
+    // CLOUDFLARE WORKER AI CONNECTION
+    aiEndpoint: "https://floral-tree-a287.harshchaudhary-codes.workers.dev/api/chat",
 
-    aiEnabled: false,
+    aiEnabled: true,
 
     language: "en-IN",
     hindiLanguage: "hi-IN",
@@ -282,7 +281,6 @@ function openApp(app) {
         window.location.href = item.intent;
 
         setTimeout(() => {
-            // Browser may block this fallback.
             if (document.visibilityState === "visible") {
                 window.location.href = item.fallback;
             }
@@ -427,7 +425,7 @@ function localCommand(raw) {
 async function askAI(message) {
     if (!CONFIG.aiEnabled) return null;
 
-    setStatus("thinking", "PROCESSING REQUEST...");
+    setStatus("thinking", "CONNECTING TO CLOUDFLARE AI...");
 
     try {
         const response = await fetch(CONFIG.aiEndpoint, {
@@ -457,9 +455,9 @@ async function askAI(message) {
         return data.reply;
 
     } catch (error) {
-        console.error("AI error:", error);
+        console.error("Cloudflare AI error:", error);
 
-        return "My online AI connection is unavailable. My local command systems are still operational.";
+        return "Sir, I cannot connect to my Cloudflare AI brain right now. Please check the Worker API deployment and connection.";
     }
 }
 
@@ -474,13 +472,14 @@ async function respond(raw) {
 
     let answer = localCommand(command);
 
+    // If no local command matches, use Cloudflare AI
     if (!answer) {
         answer = await askAI(command);
     }
 
     if (!answer) {
         answer =
-            "I received your command, sir. Connect the online AI brain to enable intelligent conversations.";
+            "I received your command, sir. My online AI brain is not enabled.";
     }
 
     addMessage(answer, "assistant");
@@ -752,4 +751,3 @@ window.JARVIS = {
     getTime,
     getDate
 };
-      
