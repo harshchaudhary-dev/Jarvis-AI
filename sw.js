@@ -1,5 +1,5 @@
 
-const CACHE = "jarvis-starter-v2";
+const CACHE = "jarvis-starter-v3";
 
 const FILES = [
     "./",
