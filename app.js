@@ -1,753 +1,1113 @@
 
-/* =====================================================
-   J.A.R.V.I.S — ADVANCED PERSONAL AI ASSISTANT
-   Voice | AI | Memory | Wake Word | Android | HUD
-===================================================== */
+/* =========================================================
+   J.A.R.V.I.S — PERSONAL AI ASSISTANT
+   PART 1 — CONFIGURATION, AI CONNECTION & CORE SETUP
+========================================================= */
 
 "use strict";
 
-// ---------------- DOM ELEMENTS ----------------
-
-const $ = (id) => document.getElementById(id);
-
-const chat = $("chat");
-const micButton = $("micButton");
-const micText = $("micText");
-const label = $("listeningLabel");
-const hero = document.querySelector(".hero");
-const input = $("messageInput");
-const chatForm = $("chatForm");
-const clearButton = $("clearButton");
-const supportHint = $("supportHint");
-
-// ---------------- CONFIGURATION ----------------
+/* ================= CONFIGURATION ================= */
 
 const CONFIG = {
-    assistantName: "JARVIS",
-    wakeWord: "hey jarvis",
+  assistantName: "JARVIS",
 
-    // CLOUDFLARE WORKER AI CONNECTION
-    aiEndpoint: "https://floral-tree-a287.harshchaudhary-codes.workers.dev/api/chat",
+  aiEndpoint:
+    "https://floral-tree-a287.harshchaudhary-codes.workers.dev/api/chat",
 
-    aiEnabled: true,
+  aiEnabled: true,
 
-    language: "en-IN",
-    hindiLanguage: "hi-IN",
+  language: "en-IN",
+  hindiLanguage: "hi-IN",
 
-    maxHistory: 30,
-    autoSpeak: true,
-    wakeWordEnabled: false
+  autoSpeak: true,
+  wakeWord: "hey jarvis",
+  wakeWordEnabled: false,
+
+  maxHistory: 30,
+  maxMessageLength: 4000
 };
 
-// ---------------- STATE ----------------
-
-let recognition = null;
-let listening = false;
-let wakeMode = false;
-let speaking = false;
+/* ================= GLOBAL STATE ================= */
 
 let conversation = [];
 let userMemory = {};
 
+let isListening = false;
+let isSpeaking = false;
+let recognition = null;
+
 let currentLanguage = CONFIG.language;
 
-// ---------------- STORAGE ----------------
+/* ================= DOM HELPERS ================= */
+
+const $ = (selector) => document.querySelector(selector);
+
+const $$ = (selector) =>
+  document.querySelectorAll(selector);
+
+function getElement(...ids) {
+  for (const id of ids) {
+    const element =
+      document.getElementById(id) || $(id);
+
+    if (element) return element;
+  }
+
+  return null;
+}
+
+/* ================= STORAGE ================= */
+
+function saveData(key, value) {
+  try {
+    localStorage.setItem(key, JSON.stringify(value));
+  } catch (error) {
+    console.warn("Storage error:", error);
+  }
+}
+
+function loadData(key, fallback = null) {
+  try {
+    const data = localStorage.getItem(key);
+
+    return data ? JSON.parse(data) : fallback;
+  } catch (error) {
+    console.warn("Storage read error:", error);
+    return fallback;
+  }
+}
+
+/* ================= CONVERSATION ================= */
+
+function saveConversation() {
+  saveData(
+    "jarvis_conversation",
+    conversation.slice(-CONFIG.maxHistory)
+  );
+}
+
+function loadConversation() {
+  conversation = loadData(
+    "jarvis_conversation",
+    []
+  );
+
+  if (!Array.isArray(conversation)) {
+    conversation = [];
+  }
+}
+
+function addToHistory(role, content) {
+  conversation.push({
+    role,
+    content: String(content),
+    timestamp: Date.now()
+  });
+
+  conversation = conversation.slice(
+    -CONFIG.maxHistory
+  );
+
+  saveConversation();
+}
+
+/* ================= USER MEMORY ================= */
 
 function loadMemory() {
-    try {
-        conversation = JSON.parse(
-            localStorage.getItem("jarvis_history") || "[]"
-        );
+  userMemory = loadData("jarvis_memory", {});
 
-        userMemory = JSON.parse(
-            localStorage.getItem("jarvis_memory") || "{}"
-        );
-    } catch (error) {
-        conversation = [];
-        userMemory = {};
-    }
+  if (
+    !userMemory ||
+    typeof userMemory !== "object" ||
+    Array.isArray(userMemory)
+  ) {
+    userMemory = {};
+  }
 }
 
-function saveMemory() {
-    try {
-        localStorage.setItem(
-            "jarvis_history",
-            JSON.stringify(conversation.slice(-CONFIG.maxHistory))
-        );
+function saveMemory(key, value) {
+  userMemory[key] = value;
 
-        localStorage.setItem(
-            "jarvis_memory",
-            JSON.stringify(userMemory)
-        );
-    } catch (error) {
-        console.warn("JARVIS storage unavailable:", error);
-    }
+  saveData("jarvis_memory", userMemory);
 }
 
-// ---------------- CHAT SYSTEM ----------------
-
-function addMessage(text, who = "assistant", save = true) {
-    if (!chat) return;
-
-    const article = document.createElement("article");
-    article.className = `message ${who}`;
-
-    const avatar = document.createElement("span");
-    avatar.className = "avatar";
-    avatar.textContent = who === "assistant" ? "J" : "YOU";
-
-    const body = document.createElement("div");
-
-    const name = document.createElement("small");
-    name.textContent = who === "assistant" ? "JARVIS" : "YOU";
-
-    const p = document.createElement("p");
-    p.textContent = text;
-
-    body.append(name, p);
-    article.append(avatar, body);
-    chat.append(article);
-
-    chat.scrollTop = chat.scrollHeight;
-
-    if (save) {
-        conversation.push({
-            role: who === "assistant" ? "assistant" : "user",
-            content: text,
-            time: Date.now()
-        });
-
-        conversation = conversation.slice(-CONFIG.maxHistory);
-        saveMemory();
-    }
-}
-
-function restoreChat() {
-    if (!chat) return;
-
-    chat.innerHTML = "";
-
-    conversation.forEach(item => {
-        addMessage(
-            item.content,
-            item.role === "assistant" ? "assistant" : "user",
-            false
-        );
-    });
-
-    if (!conversation.length) {
-        addMessage(
-            "Systems online. Good to see you, sir. JARVIS is ready.",
-            "assistant"
-        );
-    }
-}
-
-// ---------------- VOICE OUTPUT ----------------
-
-function speak(text) {
-    if (!CONFIG.autoSpeak || !("speechSynthesis" in window)) return;
-
-    window.speechSynthesis.cancel();
-
-    const utterance = new SpeechSynthesisUtterance(text);
-
-    utterance.lang = /[\u0900-\u097F]/.test(text)
-        ? "hi-IN"
-        : currentLanguage;
-
-    utterance.rate = 0.95;
-    utterance.pitch = 0.85;
-    utterance.volume = 1;
-
-    utterance.onstart = () => {
-        speaking = true;
-        hero?.classList.add("speaking");
-    };
-
-    utterance.onend = () => {
-        speaking = false;
-        hero?.classList.remove("speaking");
-    };
-
-    window.speechSynthesis.speak(utterance);
-}
-
-function stopSpeaking() {
-    if ("speechSynthesis" in window) {
-        window.speechSynthesis.cancel();
-    }
-
-    speaking = false;
-    hero?.classList.remove("speaking");
-}
-
-// ---------------- HUD STATUS ----------------
-
-function setStatus(status, message) {
-    if (label) label.textContent = message;
-
-    hero?.classList.remove(
-        "listening",
-        "speaking",
-        "thinking",
-        "online"
-    );
-
-    if (status) hero?.classList.add(status);
-}
-
-// ---------------- DATE AND TIME ----------------
-
-function getTime() {
-    return new Date().toLocaleTimeString("en-IN", {
-        hour: "2-digit",
-        minute: "2-digit"
-    });
-}
-
-function getDate() {
-    return new Date().toLocaleDateString("en-IN", {
-        weekday: "long",
-        year: "numeric",
-        month: "long",
-        day: "numeric"
-    });
-}
-
-// ---------------- WEB SEARCH ----------------
-
-function googleSearch(query) {
-    const url =
-        "https://www.google.com/search?q=" +
-        encodeURIComponent(query);
-
-    window.open(url, "_blank", "noopener,noreferrer");
-
-    return `Searching Google for ${query}.`;
-}
-
-function openYouTube(query = "") {
-    const url = query
-        ? "https://www.youtube.com/results?search_query=" +
-          encodeURIComponent(query)
-        : "https://www.youtube.com";
-
-    window.open(url, "_blank", "noopener,noreferrer");
-
-    return query
-        ? `Searching YouTube for ${query}.`
-        : "Opening YouTube.";
-}
-
-// ---------------- ANDROID APP LAUNCHER ----------------
-
-const androidApps = {
-    youtube: {
-        intent: "intent://www.youtube.com/#Intent;scheme=https;package=com.google.android.youtube;end",
-        fallback: "https://www.youtube.com"
-    },
-
-    chrome: {
-        intent: "googlechrome://"
-    },
-
-    whatsapp: {
-        intent: "intent://send/#Intent;scheme=smsto;package=com.whatsapp;end",
-        fallback: "https://web.whatsapp.com"
-    },
-
-    maps: {
-        intent: "geo:0,0?q=",
-        fallback: "https://maps.google.com"
-    },
-
-    settings: {
-        intent: "intent:#Intent;action=android.settings.SETTINGS;end"
-    }
-};
-
-function openApp(app) {
-    const item = androidApps[app];
-
-    if (!item) return `I don't have a launcher for ${app}.`;
-
-    if (item.intent.startsWith("geo:")) {
-        window.location.href = item.intent;
-        return "Opening Maps.";
-    }
-
-    if (item.fallback) {
-        window.location.href = item.intent;
-
-        setTimeout(() => {
-            if (document.visibilityState === "visible") {
-                window.location.href = item.fallback;
-            }
-        }, 1500);
-    } else {
-        window.location.href = item.intent;
-    }
-
-    return `Attempting to open ${app}.`;
-}
-
-// ---------------- PERSONAL MEMORY ----------------
-
-function rememberInformation(raw) {
-    const match = raw.match(
-        /(?:remember that|remember|my name is|call me)\s+(.+)/i
-    );
-
-    if (!match) return null;
-
-    const value = match[1].trim();
-
-    if (!value) return "Please tell me what I should remember.";
-
-    if (/my name is|call me/i.test(raw)) {
-        userMemory.name = value;
-        saveMemory();
-        return `Understood. I will call you ${value}.`;
-    }
-
-    const notes = userMemory.notes || [];
-    notes.push(value);
-
-    userMemory.notes = notes.slice(-30);
-    saveMemory();
-
-    return "I have saved that information on this device.";
-}
-
-// ---------------- LOCAL COMMAND ENGINE ----------------
-
-function localCommand(raw) {
-    const q = raw.toLowerCase().trim();
-
-    if (!q) return null;
-
-    // Stop speech
-    if (/\b(stop speaking|stop talking|be quiet|quiet)\b/.test(q)) {
-        stopSpeaking();
-        return "Voice output stopped.";
-    }
-
-    // Time
-    if (/\b(time|current time)\b/.test(q)) {
-        return `The current time is ${getTime()}.`;
-    }
-
-    // Date
-    if (/\b(date|today|what day)\b/.test(q)) {
-        return `Today is ${getDate()}.`;
-    }
-
-    // Remember
-    const memoryReply = rememberInformation(raw);
-    if (memoryReply) return memoryReply;
-
-    // Recall
-    if (/\b(what is my name|who am i)\b/.test(q)) {
-        return userMemory.name
-            ? `Your name is ${userMemory.name}.`
-            : "You haven't told me your name yet.";
-    }
-
-    if (q.includes("what do you remember")) {
-        const notes = userMemory.notes || [];
-
-        return notes.length
-            ? "Here is what I remember: " + notes.join(". ")
-            : "I don't have any saved notes yet.";
-    }
-
-    // YouTube
-    if (q.includes("youtube")) {
-        const term = raw.replace(/.*youtube/i, "").trim();
-        return openYouTube(term);
-    }
-
-    // Google
-    if (q.includes("google") || q.startsWith("search")) {
-        const term = raw
-            .replace(/^(hey jarvis[, ]*)?/i, "")
-            .replace(/^(search|google)( for)?/i, "")
-            .trim();
-
-        return googleSearch(term || "Google");
-    }
-
-    // Android apps
-    const appMatch = q.match(
-        /\b(open|launch|start)\s+(youtube|chrome|whatsapp|maps|settings)\b/
-    );
-
-    if (appMatch) {
-        return openApp(appMatch[2]);
-    }
-
-    // Greetings
-    if (/\b(hello|hi|hey jarvis)\b/.test(q)) {
-        return "Hello, sir. All systems are operational. How may I assist you?";
-    }
-
-    // Clear
-    if (q.includes("clear chat")) {
-        conversation = [];
-        saveMemory();
-        chat.innerHTML = "";
-        return "Conversation cleared. Ready for your next command.";
-    }
-
-    // Help
-    if (q.includes("help") || q.includes("what can you do")) {
-        return [
-            "My available commands are:",
-            "Tell me the time",
-            "Tell me today's date",
-            "Search Google for something",
-            "Open YouTube",
-            "Open WhatsApp",
-            "Open Chrome",
-            "Open Maps",
-            "Remember that something",
-            "What do you remember",
-            "Stop speaking"
-        ].join(". ");
-    }
-
-    return null;
-}
-
-// ---------------- ONLINE AI BRAIN ----------------
+/* ================= AI CONNECTION ================= */
 
 async function askAI(message) {
-    if (!CONFIG.aiEnabled) return null;
+  if (!CONFIG.aiEnabled) {
+    return "Sir, my AI connection is disabled.";
+  }
 
-    setStatus("thinking", "CONNECTING TO CLOUDFLARE AI...");
+  try {
+    const cleanMessage = String(message)
+      .trim()
+      .slice(0, CONFIG.maxMessageLength);
+
+    if (!cleanMessage) {
+      return "Sir, please enter a message.";
+    }
+
+    const history = conversation
+      .filter(item =>
+        item.role === "user" ||
+        item.role === "assistant"
+      )
+      .slice(-12)
+      .map(item => ({
+        role: item.role,
+        content: String(item.content)
+          .slice(0, CONFIG.maxMessageLength)
+      }));
+
+    const response = await fetch(
+      CONFIG.aiEndpoint,
+      {
+        method: "POST",
+
+        headers: {
+          "Content-Type": "application/json"
+        },
+
+        body: JSON.stringify({
+          message: cleanMessage,
+          history: history
+        })
+      }
+    );
+
+    const responseText = await response.text();
+
+    let data;
 
     try {
-        const response = await fetch(CONFIG.aiEndpoint, {
-            method: "POST",
-
-            headers: {
-                "Content-Type": "application/json"
-            },
-
-            body: JSON.stringify({
-                message,
-                history: conversation.slice(-12),
-                memory: userMemory
-            })
-        });
-
-        if (!response.ok) {
-            throw new Error(`AI server error: ${response.status}`);
-        }
-
-        const data = await response.json();
-
-        if (!data.reply) {
-            throw new Error("No AI reply received.");
-        }
-
-        return data.reply;
-
-    } catch (error) {
-        console.error("Cloudflare AI error:", error);
-
-        return "Sir, I cannot connect to my Cloudflare AI brain right now. Please check the Worker API deployment and connection.";
-    }
-}
-
-// ---------------- MAIN RESPONSE SYSTEM ----------------
-
-async function respond(raw) {
-    const command = raw.trim();
-
-    if (!command) return;
-
-    setStatus("thinking", "ANALYSING...");
-
-    let answer = localCommand(command);
-
-    // If no local command matches, use Cloudflare AI
-    if (!answer) {
-        answer = await askAI(command);
+      data = JSON.parse(responseText);
+    } catch {
+      throw new Error(
+        "Invalid server response: " +
+        responseText.slice(0, 200)
+      );
     }
 
-    if (!answer) {
-        answer =
-            "I received your command, sir. My online AI brain is not enabled.";
+    if (!response.ok) {
+      throw new Error(
+        data.error ||
+        `HTTP Error ${response.status}`
+      );
     }
 
-    addMessage(answer, "assistant");
+    if (
+      !data.reply ||
+      typeof data.reply !== "string"
+    ) {
+      throw new Error("AI returned an empty reply.");
+    }
 
-    setStatus("online", "SYSTEM ONLINE");
+    return data.reply.trim();
 
-    speak(answer);
+  } catch (error) {
+    console.error("JARVIS AI Error:", error);
+
+    return (
+      "Sir, I cannot connect to my AI brain. " +
+      error.message
+    );
+  }
 }
 
-// ---------------- SUBMIT SYSTEM ----------------
+/* ================= CONNECTION STATUS ================= */
 
-async function submitText(text) {
-    const value = text.trim();
+function setStatus(message) {
+  const status = getElement(
+    "status",
+    "connectionStatus",
+    "jarvisStatus",
+    "#status"
+  );
 
-    if (!value) return;
-
-    addMessage(value, "user");
-
-    await respond(value);
+  if (status) {
+    status.textContent = message;
+  }
 }
 
-if (chatForm) {
-    chatForm.addEventListener("submit", async (event) => {
-        event.preventDefault();
+async function testAIConnection() {
+  setStatus("JARVIS SYSTEM READY");
 
-        const value = input?.value || "";
+  console.log(
+    "JARVIS AI endpoint:",
+    CONFIG.aiEndpoint
+  );
 
-        if (input) input.value = "";
-
-        await submitText(value);
-    });
+  return true;
 }
 
-// ---------------- CLEAR BUTTON ----------------
+   
+/* =========================================================
+   PART 2 — JARVIS VOICE SYSTEM
+   Deep Male AI Voice + Speech Recognition
+========================================================= */
 
-clearButton?.addEventListener("click", () => {
-    conversation = [];
-    saveMemory();
+/* ================= VOICE SETTINGS ================= */
 
-    if (chat) chat.innerHTML = "";
+const VOICE_SETTINGS = {
+  rate: 0.88,
+  pitch: 0.78,
+  volume: 1,
+  preferredVoice: [
+    "Google UK English Male",
+    "Microsoft Ryan",
+    "Daniel",
+    "Alex",
+    "Google US English"
+  ]
+};
 
-    addMessage("Conversation cleared. All systems ready.");
-});
+/* ================= LOAD MALE VOICE ================= */
 
-// ---------------- QUICK COMMANDS ----------------
+let jarvisVoice = null;
 
-document.querySelectorAll(".quick-card").forEach(button => {
-    button.addEventListener("click", () => {
-        submitText(button.dataset.command || button.textContent);
-    });
-});
+function loadJarvisVoice() {
+  if (!("speechSynthesis" in window)) {
+    console.warn("Speech synthesis not supported.");
+    return;
+  }
 
-// ---------------- VOICE RECOGNITION ----------------
+  const voices = speechSynthesis.getVoices();
 
-const SpeechRecognition =
+  if (!voices.length) return;
+
+  jarvisVoice = null;
+
+  for (const preferred of VOICE_SETTINGS.preferredVoice) {
+    jarvisVoice = voices.find(voice =>
+      voice.name.toLowerCase().includes(
+        preferred.toLowerCase()
+      ) &&
+      voice.lang.toLowerCase().startsWith("en")
+    );
+
+    if (jarvisVoice) break;
+  }
+
+  if (!jarvisVoice) {
+    jarvisVoice = voices.find(voice =>
+      voice.lang.toLowerCase().startsWith("en")
+    );
+  }
+
+  console.log(
+    "JARVIS voice:",
+    jarvisVoice?.name || "Default system voice"
+  );
+}
+
+if ("speechSynthesis" in window) {
+  loadJarvisVoice();
+
+  speechSynthesis.onvoiceschanged = loadJarvisVoice;
+}
+
+/* ================= STOP SPEAKING ================= */
+
+function stopSpeaking() {
+  if ("speechSynthesis" in window) {
+    speechSynthesis.cancel();
+  }
+
+  isSpeaking = false;
+}
+
+/* ================= JARVIS SPEAK ================= */
+
+function speak(text) {
+  if (!CONFIG.autoSpeak) return;
+
+  if (!("speechSynthesis" in window)) {
+    console.warn("Voice not supported.");
+    return;
+  }
+
+  stopSpeaking();
+
+  const utterance = new SpeechSynthesisUtterance(
+    String(text)
+  );
+
+  const isHindi = /[\u0900-\u097F]/.test(text);
+
+  if (isHindi) {
+    utterance.lang = "hi-IN";
+    utterance.rate = 0.90;
+    utterance.pitch = 0.85;
+  } else {
+    utterance.lang = "en-GB";
+    utterance.rate = VOICE_SETTINGS.rate;
+    utterance.pitch = VOICE_SETTINGS.pitch;
+
+    if (jarvisVoice) {
+      utterance.voice = jarvisVoice;
+    }
+  }
+
+  utterance.volume = VOICE_SETTINGS.volume;
+
+  utterance.onstart = () => {
+    isSpeaking = true;
+    setStatus("JARVIS SPEAKING");
+  };
+
+  utterance.onend = () => {
+    isSpeaking = false;
+    setStatus("JARVIS ONLINE");
+  };
+
+  utterance.onerror = (event) => {
+    isSpeaking = false;
+    console.warn("Voice error:", event.error);
+    setStatus("JARVIS ONLINE");
+  };
+
+  speechSynthesis.speak(utterance);
+}
+
+/* ================= SPEECH RECOGNITION ================= */
+
+function initializeRecognition() {
+  const SpeechRecognition =
     window.SpeechRecognition ||
     window.webkitSpeechRecognition;
 
-function setupRecognition() {
-    if (!SpeechRecognition) {
-        if (supportHint) {
-            supportHint.textContent =
-                "Voice recognition unavailable. Please use Chrome on Android or type your command.";
-        }
+  if (!SpeechRecognition) {
+    console.warn(
+      "Speech recognition is not supported in this browser."
+    );
 
-        if (micButton) {
-            micButton.addEventListener("click", () => {
-                addMessage(
-                    "Voice recognition is not supported in this browser.",
-                    "assistant"
-                );
-            });
-        }
+    return false;
+  }
 
-        return;
+  recognition = new SpeechRecognition();
+
+  recognition.continuous = false;
+  recognition.interimResults = true;
+  recognition.maxAlternatives = 1;
+  recognition.lang = currentLanguage;
+
+  recognition.onstart = () => {
+    isListening = true;
+    setStatus("JARVIS LISTENING...");
+  };
+
+  recognition.onresult = (event) => {
+    let finalText = "";
+
+    for (
+      let i = event.resultIndex;
+      i < event.results.length;
+      i++
+    ) {
+      const transcript =
+        event.results[i][0].transcript;
+
+      if (event.results[i].isFinal) {
+        finalText += transcript;
+      }
     }
 
-    recognition = new SpeechRecognition();
+    if (finalText.trim()) {
+      handleVoiceCommand(finalText.trim());
+    }
+  };
 
-    recognition.lang = currentLanguage;
-    recognition.interimResults = false;
-    recognition.continuous = false;
-    recognition.maxAlternatives = 1;
+  recognition.onerror = (event) => {
+    console.error(
+      "Recognition error:",
+      event.error
+    );
 
-    recognition.onstart = () => {
-        listening = true;
+    isListening = false;
 
-        setStatus("listening", "I'M LISTENING...");
+    if (event.error === "not-allowed") {
+      setStatus("MICROPHONE PERMISSION DENIED");
+    } else {
+      setStatus("JARVIS ONLINE");
+    }
+  };
 
-        if (micText) micText.textContent = "LISTENING...";
-    };
+  recognition.onend = () => {
+    isListening = false;
 
-    recognition.onresult = async (event) => {
-        const transcript = event.results[0][0].transcript.trim();
+    if (!isSpeaking) {
+      setStatus("JARVIS ONLINE");
+    }
+  };
 
-        if (!transcript) return;
-
-        // Wake word handling
-        if (wakeMode) {
-            if (!transcript.toLowerCase().includes(CONFIG.wakeWord)) {
-                return;
-            }
-
-            wakeMode = false;
-
-            const command = transcript
-                .replace(/hey jarvis/i, "")
-                .trim();
-
-            if (command) {
-                await submitText(command);
-            } else {
-                speak("Yes sir. I'm listening.");
-            }
-
-            return;
-        }
-
-        await submitText(transcript);
-    };
-
-    recognition.onerror = (event) => {
-        console.warn("Voice error:", event.error);
-
-        if (event.error !== "no-speech" &&
-            event.error !== "aborted") {
-            addMessage(
-                "Microphone issue: " + event.error +
-                ". Please check microphone permissions.",
-                "assistant"
-            );
-        }
-    };
-
-    recognition.onend = () => {
-        listening = false;
-
-        if (micText) micText.textContent = "TAP TO SPEAK";
-
-        if (!speaking) {
-            setStatus("online", "SYSTEM ONLINE");
-        }
-    };
-
-    micButton?.addEventListener("click", () => {
-        if (listening) {
-            recognition.stop();
-            return;
-        }
-
-        currentLanguage =
-            input?.value &&
-            /[\u0900-\u097F]/.test(input.value)
-                ? "hi-IN"
-                : "en-IN";
-
-        recognition.lang = currentLanguage;
-
-        try {
-            recognition.start();
-        } catch (error) {
-            console.warn("Recognition start:", error);
-        }
-    });
+  return true;
 }
 
-// ---------------- WAKE WORD MODE ----------------
+/* ================= START LISTENING ================= */
 
-function enableWakeWord() {
-    if (!recognition) {
-        addMessage("Voice recognition is unavailable.", "assistant");
-        return;
+function startListening() {
+  if (!recognition) {
+    if (!initializeRecognition()) {
+      alert(
+        "Voice recognition is not supported. Try Chrome and allow microphone access."
+      );
+
+      return;
     }
+  }
 
-    if (wakeMode) return;
+  if (isListening) return;
 
-    wakeMode = true;
-    recognition.continuous = true;
-    recognition.lang = "en-IN";
+  recognition.lang = currentLanguage;
 
-    try {
-        recognition.start();
-
-        addMessage(
-            'Wake word mode enabled. Say "Hey JARVIS".',
-            "assistant"
-        );
-    } catch (error) {
-        wakeMode = false;
-        addMessage(
-            "Could not enable wake word mode. Try tapping the microphone again.",
-            "assistant"
-        );
-    }
+  try {
+    recognition.start();
+  } catch (error) {
+    console.warn("Microphone error:", error);
+  }
 }
 
-function disableWakeWord() {
-    wakeMode = false;
+/* ================= STOP LISTENING ================= */
 
-    if (recognition && listening) {
-        recognition.stop();
-    }
+function stopListening() {
+  if (recognition && isListening) {
+    recognition.stop();
+  }
 
-    addMessage("Wake word mode disabled.", "assistant");
+  isListening = false;
+  setStatus("JARVIS ONLINE");
 }
 
-// ---------------- LANGUAGE SWITCH ----------------
+/* ================= LANGUAGE SWITCH ================= */
 
 function setLanguage(language) {
-    if (language === "Hindi") {
-        currentLanguage = "hi-IN";
-    } else {
-        currentLanguage = "en-IN";
-    }
+  if (language === "hi") {
+    currentLanguage = CONFIG.hindiLanguage;
+  } else {
+    currentLanguage = CONFIG.language;
+  }
 
-    if (recognition) {
-        recognition.lang = currentLanguage;
-    }
+  if (recognition) {
+    recognition.lang = currentLanguage;
+  }
 
-    addMessage(
-        `Voice language changed to ${language}.`,
-        "assistant"
-    );
+  saveData("jarvis_language", currentLanguage);
+
+  speak(
+    language === "hi"
+      ? "नमस्ते सर। हिंदी भाषा सक्रिय है।"
+      : "Hello Sir. English language activated."
+  );
 }
 
-// ---------------- AUTO GREETING ----------------
+/* ================= VOICE COMMAND HANDLER ================= */
+
+function handleVoiceCommand(text) {
+  console.log("Voice command:", text);
+
+  const input = getElement(
+    "userInput",
+    "messageInput",
+    "chatInput",
+    "#userInput"
+  );
+
+  if (input) {
+    input.value = text;
+
+    if (typeof submitText === "function") {
+      submitText();
+    }
+  } else if (typeof respond === "function") {
+    respond(text);
+  }
+}
+
+/* ================= WAKE WORD DETECTION ================= */
+
+function checkWakeWord(text) {
+  return String(text)
+    .toLowerCase()
+    .includes(CONFIG.wakeWord.toLowerCase());
+}
+
+/* ================= VOICE SYSTEM READY ================= */
+
+console.log(
+  "JARVIS Voice System Initialized."
+);
+
+/* =========================================================
+   PART 3 — JARVIS AI CHAT & COMMAND SYSTEM
+========================================================= */
+
+/* ================= CHAT MESSAGE UI ================= */
+
+function addMessage(message, sender = "assistant") {
+  const chat = getElement(
+    "chatMessages",
+    "chatBox",
+    "messages",
+    "#chatMessages"
+  );
+
+  if (!chat) {
+    console.warn("Chat container not found.");
+    return;
+  }
+
+  const messageElement = document.createElement("div");
+
+  messageElement.className =
+    sender === "user"
+      ? "message user-message"
+      : "message assistant-message";
+
+  messageElement.textContent = String(message);
+
+  chat.appendChild(messageElement);
+
+  chat.scrollTop = chat.scrollHeight;
+
+  return messageElement;
+}
+
+/* ================= TYPING INDICATOR ================= */
+
+function showTyping() {
+  const chat = getElement(
+    "chatMessages",
+    "chatBox",
+    "messages",
+    "#chatMessages"
+  );
+
+  if (!chat) return null;
+
+  const typing = document.createElement("div");
+
+  typing.className = "message assistant-message typing";
+  typing.textContent = "JARVIS is thinking...";
+
+  chat.appendChild(typing);
+  chat.scrollTop = chat.scrollHeight;
+
+  return typing;
+}
+
+/* ================= TIME COMMAND ================= */
+
+function getCurrentTime() {
+  return new Date().toLocaleTimeString(
+    currentLanguage,
+    {
+      hour: "2-digit",
+      minute: "2-digit"
+    }
+  );
+}
+
+/* ================= DATE COMMAND ================= */
+
+function getCurrentDate() {
+  return new Date().toLocaleDateString(
+    currentLanguage,
+    {
+      weekday: "long",
+      day: "numeric",
+      month: "long",
+      year: "numeric"
+    }
+  );
+}
+
+/* ================= LOCAL COMMANDS ================= */
+
+function localCommand(command) {
+  const text = String(command).toLowerCase().trim();
+
+  if (
+    text.includes("what time") ||
+    text.includes("current time") ||
+    text === "time" ||
+    text.includes("समय")
+  ) {
+    return "Sir, the current time is " + getCurrentTime();
+  }
+
+  if (
+    text.includes("today's date") ||
+    text.includes("current date") ||
+    text === "date" ||
+    text.includes("आज की तारीख")
+  ) {
+    return "Sir, today is " + getCurrentDate();
+  }
+
+  if (
+    text.includes("who are you") ||
+    text.includes("your name")
+  ) {
+    return "I am JARVIS, your personal AI assistant. I am always ready to assist you, Sir.";
+  }
+
+  if (
+    text.includes("open youtube") ||
+    text.includes("youtube kholo")
+  ) {
+    window.open(
+      "https://www.youtube.com/",
+      "_blank"
+    );
+
+    return "Opening YouTube, Sir.";
+  }
+
+  if (
+    text.includes("open google") ||
+    text.includes("google kholo")
+  ) {
+    window.open(
+      "https://www.google.com/",
+      "_blank"
+    );
+
+    return "Opening Google, Sir.";
+  }
+
+  if (
+    text.includes("stop speaking") ||
+    text.includes("stop voice")
+  ) {
+    stopSpeaking();
+
+    return "Voice output stopped, Sir.";
+  }
+
+  if (
+    text.includes("help") ||
+    text === "commands"
+  ) {
+    return "Sir, I can tell you the time and date, open Google and YouTube, answer your questions and assist you using my AI brain.";
+  }
+
+  return null;
+}
+
+/* ================= AI RESPONSE ================= */
+
+async function respond(message) {
+  const userMessage = String(message || "").trim();
+
+  if (!userMessage) return;
+
+  addMessage(userMessage, "user");
+
+  addToHistory("user", userMessage);
+
+  const typing = showTyping();
+
+  setStatus("JARVIS PROCESSING...");
+
+  try {
+    let reply = localCommand(userMessage);
+
+    if (!reply) {
+      reply = await askAI(userMessage);
+    }
+
+    if (typing) {
+      typing.remove();
+    }
+
+    addMessage(reply, "assistant");
+
+    addToHistory("assistant", reply);
+
+    speak(reply);
+
+  } catch (error) {
+    console.error("Response error:", error);
+
+    if (typing) {
+      typing.remove();
+    }
+
+    const errorMessage =
+      "Sir, something went wrong. Please try again.";
+
+    addMessage(errorMessage, "assistant");
+
+    speak(errorMessage);
+
+  } finally {
+    setStatus("JARVIS ONLINE");
+  }
+}
+
+/* ================= TEXT SUBMISSION ================= */
+
+function submitText() {
+  const input = getElement(
+    "userInput",
+    "messageInput",
+    "chatInput",
+    "#userInput"
+  );
+
+  if (!input) {
+    console.warn("Input element not found.");
+    return;
+  }
+
+  const message = input.value.trim();
+
+  if (!message) return;
+
+  input.value = "";
+
+  respond(message);
+}
+
+/* ================= ENTER KEY SUPPORT ================= */
+
+function setupChatKeyboard() {
+  const input = getElement(
+    "userInput",
+    "messageInput",
+    "chatInput",
+    "#userInput"
+  );
+
+  if (!input) return;
+
+  input.addEventListener("keydown", event => {
+    if (
+      event.key === "Enter" &&
+      !event.shiftKey
+    ) {
+      event.preventDefault();
+      submitText();
+    }
+  });
+}
+
+/* ================= QUICK COMMANDS ================= */
+
+function runQuickCommand(command) {
+  if (!command) return;
+
+  respond(command);
+}
+
+/* ================= CLEAR CHAT ================= */
+
+function clearChat() {
+  conversation = [];
+
+  saveConversation();
+
+  const chat = getElement(
+    "chatMessages",
+    "chatBox",
+    "messages",
+    "#chatMessages"
+  );
+
+  if (chat) {
+    chat.innerHTML = "";
+  }
+
+  const greeting =
+    "Hello Sir. JARVIS systems are online. How may I assist you?";
+
+  addMessage(greeting, "assistant");
+
+  speak("Chat cleared, Sir.");
+}
+
+/* ================= CHAT RESTORE ================= */
+
+function restoreChat() {
+  const chat = getElement(
+    "chatMessages",
+    "chatBox",
+    "messages",
+    "#chatMessages"
+  );
+
+  if (!chat) return;
+
+  chat.innerHTML = "";
+
+  if (conversation.length === 0) {
+    addMessage(
+      "Hello Sir. JARVIS systems are online. How may I assist you?",
+      "assistant"
+    );
+
+    return;
+  }
+
+  conversation.forEach(item => {
+    addMessage(item.content, item.role);
+  });
+}
+
+/* ================= COMMAND SYSTEM READY ================= */
+
+console.log("JARVIS AI Chat System Initialized.");
+
+/* =========================================================
+   PART 4 — JARVIS SYSTEM BOOT & FINAL CONNECTIONS
+========================================================= */
+
+/* ================= VOICE BUTTONS ================= */
+
+function toggleListening() {
+  if (isListening) {
+    stopListening();
+  } else {
+    startListening();
+  }
+}
+
+function toggleAutoSpeak() {
+  CONFIG.autoSpeak = !CONFIG.autoSpeak;
+
+  saveData("jarvis_autoSpeak", CONFIG.autoSpeak);
+
+  speak(
+    CONFIG.autoSpeak
+      ? "Voice response activated, Sir."
+      : "Voice response deactivated, Sir."
+  );
+}
+
+/* ================= WAKE WORD SETTINGS ================= */
+
+function toggleWakeWord() {
+  CONFIG.wakeWordEnabled = !CONFIG.wakeWordEnabled;
+
+  saveData(
+    "jarvis_wakeWord",
+    CONFIG.wakeWordEnabled
+  );
+
+  if (CONFIG.wakeWordEnabled) {
+    speak(
+      "Wake word setting activated, Sir. Use the microphone to speak."
+    );
+  } else {
+    speak("Wake word setting deactivated, Sir.");
+  }
+}
+
+/* ================= LANGUAGE BUTTONS ================= */
+
+function switchToHindi() {
+  setLanguage("hi");
+}
+
+function switchToEnglish() {
+  setLanguage("en");
+}
+
+/* ================= GREETING ================= */
+
+function getGreeting() {
+  const hour = new Date().getHours();
+
+  if (hour < 12) {
+    return "Good morning, Sir. JARVIS is online.";
+  }
+
+  if (hour < 17) {
+    return "Good afternoon, Sir. All systems are ready.";
+  }
+
+  return "Good evening, Sir. How may I assist you?";
+}
+
+/* ================= SYSTEM INITIALIZATION ================= */
 
 function bootJarvis() {
-    loadMemory();
-    restoreChat();
-    setupRecognition();
+  console.log("Initializing JARVIS systems...");
 
-    setStatus("online", "ALL SYSTEMS ONLINE");
+  /* Restore saved settings */
 
-    console.log("JARVIS INITIALIZED SUCCESSFULLY");
+  CONFIG.autoSpeak = loadData(
+    "jarvis_autoSpeak",
+    true
+  );
+
+  CONFIG.wakeWordEnabled = loadData(
+    "jarvis_wakeWord",
+    false
+  );
+
+  currentLanguage = loadData(
+    "jarvis_language",
+    CONFIG.language
+  );
+
+  /* Load conversation and memory */
+
+  loadConversation();
+  loadMemory();
+
+  /* Initialize voice */
+
+  loadJarvisVoice();
+  initializeRecognition();
+
+  /* Connect keyboard */
+
+  setupChatKeyboard();
+
+  /* Restore chat */
+
+  restoreChat();
+
+  /* Set initial status */
+
+  setStatus("JARVIS ONLINE");
+
+  console.log("JARVIS systems initialized.");
+
+  console.log("AI enabled:", CONFIG.aiEnabled);
+
+  console.log(
+    "AI endpoint:",
+    CONFIG.aiEndpoint
+  );
 }
 
-// ---------------- INITIALIZE ----------------
+/* ================= HTML BUTTON CONNECTIONS ================= */
 
-if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", bootJarvis);
-} else {
-    bootJarvis();
+function connectJarvisButtons() {
+
+  const sendButton = getElement(
+    "sendBtn",
+    "sendButton",
+    "sendMessage",
+    "#sendBtn"
+  );
+
+  const micButton = getElement(
+    "micBtn",
+    "micButton",
+    "voiceBtn",
+    "#micBtn"
+  );
+
+  const stopButton = getElement(
+    "stopVoiceBtn",
+    "stopSpeakingBtn",
+    "#stopVoiceBtn"
+  );
+
+  const clearButton = getElement(
+    "clearChatBtn",
+    "clearBtn",
+    "#clearChatBtn"
+  );
+
+  const wakeButton = getElement(
+    "wakeWordBtn",
+    "wakeBtn",
+    "#wakeWordBtn"
+  );
+
+  const voiceButton = getElement(
+    "autoSpeakBtn",
+    "voiceToggleBtn",
+    "#autoSpeakBtn"
+  );
+
+  if (sendButton) {
+    sendButton.addEventListener(
+      "click",
+      submitText
+    );
+  }
+
+  if (micButton) {
+    micButton.addEventListener(
+      "click",
+      toggleListening
+    );
+  }
+
+  if (stopButton) {
+    stopButton.addEventListener(
+      "click",
+      stopSpeaking
+    );
+  }
+
+  if (clearButton) {
+    clearButton.addEventListener(
+      "click",
+      clearChat
+    );
+  }
+
+  if (wakeButton) {
+    wakeButton.addEventListener(
+      "click",
+      toggleWakeWord
+    );
+  }
+
+  if (voiceButton) {
+    voiceButton.addEventListener(
+      "click",
+      toggleAutoSpeak
+    );
+  }
 }
 
-// ---------------- SERVICE WORKER ----------------
-
-if ("serviceWorker" in navigator &&
-    location.protocol.startsWith("http")) {
-
-    window.addEventListener("load", () => {
-        navigator.serviceWorker
-            .register("./sw.js")
-            .catch(error => {
-                console.warn("Service worker:", error);
-            });
-    });
-}
-
-// ---------------- GLOBAL CONTROLS ----------------
+/* ================= GLOBAL CONTROLS ================= */
 
 window.JARVIS = {
-    speak,
-    stopSpeaking,
-    enableWakeWord,
-    disableWakeWord,
-    setLanguage,
-    submitText,
-    getTime,
-    getDate
+  askAI,
+  respond,
+  speak,
+  stopSpeaking,
+  startListening,
+  stopListening,
+  submitText,
+  clearChat,
+  setLanguage,
+  switchToHindi,
+  switchToEnglish,
+  toggleListening,
+  toggleWakeWord,
+  toggleAutoSpeak,
+  runQuickCommand,
+  getCurrentTime,
+  getCurrentDate
 };
+
+/* ================= START JARVIS ================= */
+
+function initializeJarvisApp() {
+  bootJarvis();
+  connectJarvisButtons();
+
+  console.log(
+    "J.A.R.V.I.S — ALL SYSTEMS ONLINE."
+  );
+}
+
+if (document.readyState === "loading") {
+  document.addEventListener(
+    "DOMContentLoaded",
+    initializeJarvisApp
+  );
+} else {
+  initializeJarvisApp();
+}
+
+/* ================= END OF JARVIS APP ================= */
